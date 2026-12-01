@@ -77,10 +77,10 @@ class HACA3:
         #     self.theta_dim + self.eta_dim,
         #     v_ch=self.beta_dim
         # )
-        # self.attention_module = AttentionModule3d(
-        #     self.theta_dim,
-        #     v_ch=self.beta_dim
-        # )
+        self.attention_module = AttentionModule3d(
+            self.theta_dim,
+            v_ch=self.beta_dim
+        )
         
         self.decoder = UNet3d(
             in_ch=1 + self.theta_dim,
@@ -163,10 +163,10 @@ class HACA3:
         self.theta_encoder.to(self.device)
         # self.eta_encoder.to(self.device)
         self.decoder.to(self.device)
-        # self.attention_module.to(self.device)
+        self.attention_module.to(self.device)
         self.patchifier.to(self.device)
         
-        # self.attention_module.train()?
+        self.attention_module.train()
         self.beta_encoder.train()
         self.theta_encoder.eval()
         
@@ -192,18 +192,14 @@ class HACA3:
         )
 
         # define optimizer and learning rate scheduler
-        # self.optimizer = Adam(
-        #     list(self.beta_encoder.parameters())
-        #     + list(self.attention_module.parameters())
-        #     + list(self.decoder.parameters()),
-        #     lr=lr,
-        # )
         self.optimizer = Adam(
             list(self.beta_encoder.parameters())
-            + list(self.decoder.parameters())
+            + list(self.attention_module.parameters())
+            + list(self.decoder.parameters()),
             + list(self.patchifier.parameters()),
             lr=lr,
         )
+        
         self.scheduler = None
         # self.scheduler = CyclicLR(self.optimizer, base_lr=4e-4, max_lr=7e-4, cycle_momentum=False)
         # if self.checkpoint is not None:
@@ -528,170 +524,170 @@ class HACA3:
     
     #     return target_image, selected_contrast_id
 
-    def decode(self, beta_logits, target_theta):
-        """Decode one selected source's beta with target theta, without attention."""
-        beta = self.channel_aggregation(reparameterize_logit(beta_logits))
-        _, _, D, H, W = beta.shape
-        theta_map = target_theta[:, :, None, None, None].expand(-1, -1, D, H, W)
-        combined_map = torch.cat([beta, theta_map], dim=1)
-        rec_image = checkpoint(self.decoder, combined_map, use_reentrant=False)
-        return rec_image, beta
+    # def decode(self, beta_logits, target_theta):
+    #     """Decode one selected source's beta with target theta, without attention."""
+    #     beta = self.channel_aggregation(reparameterize_logit(beta_logits))
+    #     _, _, D, H, W = beta.shape
+    #     theta_map = target_theta[:, :, None, None, None].expand(-1, -1, D, H, W)
+    #     combined_map = torch.cat([beta, theta_map], dim=1)
+    #     rec_image = checkpoint(self.decoder, combined_map, use_reentrant=False)
+    #     return rec_image, beta
     
-    # def decode(
-    #     self,
-    #     logits,
-    #     target_theta,
-    #     query,
-    #     keys,
-    #     available_contrast_id,
-    #     mask=None,
-    #     contrast_dropout=False,
-    #     contrast_id_to_drop=None,
-    # ):
-    #     """
-    #     logits:
-    #         list of N tensors:
-    #         [B, beta_dim, D, H, W]
+    def decode(
+        self,
+        logits,
+        target_theta,
+        query,
+        keys,
+        available_contrast_id,
+        mask=None,
+        contrast_dropout=False,
+        contrast_id_to_drop=None,
+    ):
+        """
+        logits:
+            list of N tensors:
+            [B, beta_dim, D, H, W]
     
-    #     target_theta:
-    #         [B, theta_dim]
+        target_theta:
+            [B, theta_dim]
     
-    #     query:
-    #         [B, theta_dim] # + eta_dim]
+        query:
+            [B, theta_dim] # + eta_dim]
     
-    #     keys:
-    #         list of N tensors:
-    #         each [B, theta_dim]# + eta_dim]
+        keys:
+            list of N tensors:
+            each [B, theta_dim]# + eta_dim]
     
-    #     available_contrast_id:
-    #         [B, N]
+        available_contrast_id:
+            [B, N]
     
-    #     mask:
-    #         [B, N, D, H, W]
-    #     """
+        mask:
+            [B, N, D, H, W]
+        """
     
-    #     # --------------------------------
-    #     # Stack beta logits
-    #     # --------------------------------
+        # --------------------------------
+        # Stack beta logits
+        # --------------------------------
     
-    #     # [B, N, beta_dim, D, H, W]
-    #     v = torch.stack(
-    #         logits,
-    #         dim=1
-    #     )
+        # [B, N, beta_dim, D, H, W]
+        v = torch.stack(
+            logits,
+            dim=1
+        )
     
-    #     # --------------------------------
-    #     # Stack source keys
-    #     # --------------------------------
+        # --------------------------------
+        # Stack source keys
+        # --------------------------------
     
-    #     # list N × [B,4]
-    #     #
-    #     # ->
-    #     #
-    #     # [B,N,4]
+        # list N × [B,4]
+        #
+        # ->
+        #
+        # [B,N,4]
     
-    #     k = torch.stack(
-    #         keys,
-    #         dim=1
-    #     )
+        k = torch.stack(
+            keys,
+            dim=1
+        )
     
-    #     # q already:
-    #     # [B,4]
-    #     q = query
+        # q already:
+        # [B,4]
+        q = query
     
-    #     # --------------------------------
-    #     # Contrast dropout
-    #     # --------------------------------
+        # --------------------------------
+        # Contrast dropout
+        # --------------------------------
     
-    #     if contrast_dropout:
+        if contrast_dropout:
     
-    #         available_contrast_id = dropout_contrasts(
-    #             available_contrast_id,
-    #             contrast_id_to_drop
-    #         )
+            available_contrast_id = dropout_contrasts(
+                available_contrast_id,
+                contrast_id_to_drop
+            )
     
-    #     # --------------------------------
-    #     # Attention
-    #     # --------------------------------
+        # --------------------------------
+        # Attention
+        # --------------------------------
     
-    #     logit_fusion, attention = self.attention_module(
-    #         q,
-    #         k,
-    #         v,
-    #         mask,
-    #         modality_dropout=1 - available_contrast_id,
-    #         temperature=10.0
-    #     )
+        logit_fusion, attention = self.attention_module(
+            q,
+            k,
+            v,
+            mask,
+            modality_dropout=1 - available_contrast_id,
+            temperature=10.0
+        )
     
-    #     # logit_fusion:
-    #     # [B, beta_dim, D, H, W]
+        # logit_fusion:
+        # [B, beta_dim, D, H, W]
     
-    #     # attention:
-    #     # [B, N, D, H, W]
+        # attention:
+        # [B, N, D, H, W]
     
-    #     # --------------------------------
-    #     # Beta
-    #     # --------------------------------
+        # --------------------------------
+        # Beta
+        # --------------------------------
     
-    #     beta_fusion = self.channel_aggregation(
-    #         reparameterize_logit(
-    #             logit_fusion
-    #         )
-    #     )
+        beta_fusion = self.channel_aggregation(
+            reparameterize_logit(
+                logit_fusion
+            )
+        )
     
-    #     # [B,1,D,H,W]
+        # [B,1,D,H,W]
     
-    #     # --------------------------------
-    #     # Broadcast target theta
-    #     # --------------------------------
+        # --------------------------------
+        # Broadcast target theta
+        # --------------------------------
     
-    #     B, _, D, H, W = beta_fusion.shape
+        B, _, D, H, W = beta_fusion.shape
     
-    #     target_theta_map = target_theta[
-    #         :,
-    #         :,
-    #         None,
-    #         None,
-    #         None
-    #     ].expand(
-    #         -1,
-    #         -1,
-    #         D,
-    #         H,
-    #         W
-    #     )
+        target_theta_map = target_theta[
+            :,
+            :,
+            None,
+            None,
+            None
+        ].expand(
+            -1,
+            -1,
+            D,
+            H,
+            W
+        )
     
-    #     # [B,theta_dim,D,H,W]
+        # [B,theta_dim,D,H,W]
     
-    #     # --------------------------------
-    #     # Decoder
-    #     # --------------------------------
+        # --------------------------------
+        # Decoder
+        # --------------------------------
     
-    #     combined_map = torch.cat(
-    #         [
-    #             beta_fusion,
-    #             target_theta_map
-    #         ],
-    #         dim=1
-    #     )
+        combined_map = torch.cat(
+            [
+                beta_fusion,
+                target_theta_map
+            ],
+            dim=1
+        )
     
-    #     # [B, 1 + theta_dim, D,H,W]
+        # [B, 1 + theta_dim, D,H,W]
     
-    #     # rec_image = self.decoder(
-    #     #     combined_map
-    #     # )
-    #     rec_image = checkpoint(
-    #         self.decoder,
-    #         combined_map,
-    #         use_reentrant=False,
-    #     )
+        # rec_image = self.decoder(
+        #     combined_map
+        # )
+        rec_image = checkpoint(
+            self.decoder,
+            combined_map,
+            use_reentrant=False,
+        )
     
-    #     return (
-    #         rec_image,
-    #         attention,
-    #         logit_fusion,
-    #         beta_fusion
-    #     )
+        return (
+            rec_image,
+            attention,
+            logit_fusion,
+            beta_fusion
+        )
     def calculate_beta_consistency_loss(
         self,
         logits,
