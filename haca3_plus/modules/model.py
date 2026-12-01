@@ -148,6 +148,23 @@ class HACA3:
                 f"Loaded pretrained theta encoder: "
                 f"{pretrained_theta_encoder}"
             )
+        
+        # ==========================================
+        # LOAD PRETRAINED HACA3
+        # ==========================================
+        if pretrained_haca3 is not None:
+        
+            state = torch.load(
+                pretrained_haca3,
+                map_location=self.device,
+                weights_only=False,
+            )
+        
+            self.beta_encoder.load_state_dict(state["beta_encoder"])
+            self.theta_encoder.load_state_dict(state["theta_encoder"])
+            self.decoder.load_state_dict(state["decoder"])
+            self.attention_module.load_state_dict(state["attention_module"])
+            self.patchifier.load_state_dict(state["patchifier"])
 
         # ==========================================
         # TRAIN BETA, FREEZE PRETRAINED THETA
@@ -195,7 +212,7 @@ class HACA3:
         self.optimizer = Adam(
             list(self.beta_encoder.parameters())
             + list(self.attention_module.parameters())
-            + list(self.decoder.parameters()),
+            + list(self.decoder.parameters())
             + list(self.patchifier.parameters()),
             lr=lr,
         )
@@ -1115,13 +1132,24 @@ class HACA3:
             )
 
             total_loss.backward()
-            # grad_norm = sum(
-            #     p.grad.norm().item()
-            #     for p in self.beta_encoder.parameters()
-            #     if p.grad is not None
-            # )
+            grad_norm = sum(
+                p.grad.norm().item()
+                for p in self.beta_encoder.parameters()
+                if p.grad is not None
+            )
             
-            # print(f"Beta encoder gradient norm: {grad_norm:.6f}")
+            print(f"Beta encoder gradient norm: {grad_norm:.6f}")
+
+            attention_grad_norm = sum(
+                p.grad.detach().norm().item()
+                for p in self.attention_module.parameters()
+                if p.grad is not None
+            )
+            
+            print(
+                f"Attention gradient norm: "
+                f"{attention_grad_norm:.6f}"
+            )
 
             self.optimizer.step()
         
@@ -1329,6 +1357,7 @@ class HACA3:
              'beta_encoder': self.beta_encoder.state_dict(),
              'theta_encoder': self.theta_encoder.state_dict(),
              'decoder': self.decoder.state_dict(),
+             'attention_module': self.attention_module.state_dict(),
              'patchifier': self.patchifier.state_dict(),
              'optimizer': self.optimizer.state_dict(),
              'scheduler': (
@@ -1530,129 +1559,67 @@ class HACA3:
             masks=masks,
         )
 
-        # Encode target contrast theta (pretrained and frozen).
-        theta_target, _, _ = self.calculate_theta(target_image)
-
-        # Select the beta logits corresponding to the target contrast for each batch item.
-        # [B,N,C,D,H,W] -> [B,C,D,H,W]
-        logits_stack = torch.stack(logits, dim=1)
+        # ==================================================
+        # SOURCE AND TARGET THETA
+        # ==================================================
+        
+        with torch.no_grad():
+            thetas_source, _, _ = self.calculate_theta(
+                source_images
+            )
+        
+            theta_target, _, _ = self.calculate_theta(
+                target_image
+            )
+        
+        # ==================================================
+        # ATTENTION QUERY / KEYS
+        # ==================================================
+        
+        query = theta_target
+        keys = thetas_source
+        
+        # ==================================================
+        # TARGET RECONSTRUCTION MASK
+        # ==================================================
+        
         selected_indices = contrast_id_for_decoding.argmax(dim=1).long()
-        batch_indices = torch.arange(logits_stack.shape[0], device=self.device)
-        target_logits = logits_stack[batch_indices, selected_indices]
+        
+        batch_indices = torch.arange(
+            target_image.shape[0],
+            device=self.device,
+        )
+        
         mask = masks[batch_indices, selected_indices].unsqueeze(1)
-
-        rec_image, beta_fusion = self.decode(target_logits, theta_target)
-
-        # # ==================================================
-        # # SOURCE THETA / ETA
-        # # ==================================================
-
-        # (
-        #     thetas_source,
-        #     _,
-        #     _,
-        # ) = self.calculate_theta(
-        #     source_images
-        # )
-
-        # # etas_source = (
-        # #     self.calculate_eta(
-        # #         source_images
-        # #     )
-        # # )
-
-
-        # # ==================================================
-        # # TARGET THETA / ETA
-        # # ==================================================
-
-        # (
-        #     theta_target,
-        #     mu_target,
-        #     logvar_target,
-        # ) = self.calculate_theta(
-        #     target_image
-        # )
-
-        # # eta_target = (
-        # #     self.calculate_eta(
-        # #         target_image
-        # #     )
-        # # )
-
-
-        # # ==================================================
-        # # ATTENTION QUERY / KEYS
-        # # ==================================================
-
-        # # query = torch.cat(
-        # #     [
-        # #         theta_target,
-        # #         eta_target,
-        # #     ],
-        # #     dim=1,
-        # # )
-        # query = theta_target
-
-
-        # # keys = [
-        # #     torch.cat(
-        # #         [
-        # #             theta,
-        # #             eta,
-        # #         ],
-        # #         dim=1,
-        # #     )
-        # #     for (
-        # #         theta,
-        # #         eta,
-        # #     ) in zip(
-        # #         thetas_source,
-        # #         etas_source,
-        # #     )
-        # # ]
-        # keys = thetas_source
-
-        # # ==================================================
-        # # CONTRAST DROPOUT
-        # # ==================================================
-
-        # if (
-        #     is_train
-        #     and torch.rand(
-        #         1
-        #     ).item() > 0.2
-        # ):
-
-        #     contrast_id_to_drop = (
-        #         contrast_id_for_decoding
-        #     )
-
-        # else:
-
-        #     contrast_id_to_drop = None
-
-
-        # # ==================================================
-        # # DECODE FULL 3D VOLUME
-        # # ==================================================
-
-        # (
-        #     rec_image,
-        #     attention,
-        #     logit_fusion,
-        #     beta_fusion,
-        # ) = self.decode(
-        #     logits,
-        #     theta_target,
-        #     query,
-        #     keys,
-        #     available_contrast_id,
-        #     masks,
-        #     contrast_dropout=contrast_dropout,
-        #     contrast_id_to_drop=contrast_id_to_drop,
-        # )
-
+        
+        # ==================================================
+        # CONTRAST DROPOUT
+        # ==================================================
+        
+        if is_train and torch.rand(1).item() > 0.2:
+            contrast_id_to_drop = contrast_id_for_decoding
+        else:
+            contrast_id_to_drop = None
+        
+        # ==================================================
+        # ATTENTION-BASED DECODING
+        # ==================================================
+        
+        (
+            rec_image,
+            attention,
+            logit_fusion,
+            beta_fusion,
+        ) = self.decode(
+            logits=logits,
+            target_theta=theta_target,
+            query=query,
+            keys=keys,
+            available_contrast_id=available_contrast_id,
+            mask=masks,
+            contrast_dropout=contrast_dropout,
+            contrast_id_to_drop=contrast_id_to_drop,
+        )
 
         # ==================================================
         # LOSS
@@ -1715,7 +1682,29 @@ class HACA3:
                 betas,
                 beta_file,
             )
-    
+
+            # ----------------------------------------------
+            # 3. Save attention maps
+            # ----------------------------------------------
+            attention_file = os.path.join(
+                output_dir,
+                f"{prefix}_attention.nii.gz",
+            )
+            
+            attention_np = (
+                attention[0]
+                .detach()
+                .float()
+                .cpu()
+                .permute(1, 2, 3, 0)
+                .numpy()
+            )
+            
+            nib.save(
+                nib.Nifti1Image(attention_np, np.eye(4)),
+                attention_file,
+            )
+
         # ======================================================
         # INTER-SITE CYCLE TRAINING
         # ======================================================
@@ -2068,8 +2057,8 @@ class HACA3:
             # self.eta_encoder.eval()
     
             self.decoder.train()
-            # self.attention_module.train()
-            # self.patchifier.train()
+            self.attention_module.train()
+            self.patchifier.train()
     
     
             train_iterator = tqdm(
@@ -2121,42 +2110,42 @@ class HACA3:
             # VALIDATION
             # ==================================================
     
-            # self.beta_encoder.eval()
-            # self.theta_encoder.eval()
-            # # self.eta_encoder.eval()
-            # self.decoder.eval()
-            # self.attention_module.eval()
-            # # self.patchifier.eval()
+            self.beta_encoder.eval()
+            self.theta_encoder.eval()
+            # self.eta_encoder.eval()
+            self.decoder.eval()
+            self.attention_module.eval()
+            self.patchifier.eval()
     
     
-            # valid_iterator = tqdm(
-            #     self.valid_loader,
-            #     desc=f"Valid {epoch}/{epochs}",
-            # )
+            valid_iterator = tqdm(
+                self.valid_loader,
+                desc=f"Valid {epoch}/{epochs}",
+            )
     
     
-            # with torch.no_grad():
+            with torch.no_grad():
     
-            #     for (
-            #         batch_id,
-            #         image_dicts,
-            #     ) in enumerate(
-            #         valid_iterator
-            #     ):
+                for (
+                    batch_id,
+                    image_dicts,
+                ) in enumerate(
+                    valid_iterator
+                ):
     
-            #         loss = self.image_to_image_translation(
-            #             batch_id,
-            #             epoch,
-            #             image_dicts,
-            #             train_or_valid="valid",
-            #         )
+                    loss = self.image_to_image_translation(
+                        batch_id,
+                        epoch,
+                        image_dicts,
+                        train_or_valid="valid",
+                    )
     
-            #         valid_iterator.set_description(
-            #             f"Valid {epoch}/{epochs} | "
-            #             f"rec {loss['rec_loss']:.3f} | "
-            #             f"per {loss['per_loss']:.3f} | "
-            #             f"total {loss['total_loss']:.3f}"
-            #         )
+                    valid_iterator.set_description(
+                        f"Valid {epoch}/{epochs} | "
+                        f"rec {loss['rec_loss']:.3f} | "
+                        f"per {loss['per_loss']:.3f} | "
+                        f"total {loss['total_loss']:.3f}"
+                    )
     # def harmonize(
     #     self,
     #     source_images,
@@ -2226,7 +2215,7 @@ class HACA3:
         self.beta_encoder.eval()
         self.theta_encoder.eval()
         # self.eta_encoder.eval()
-        # self.attention_module.eval()
+        self.attention_module.eval()
         self.decoder.eval()
     
         device = self.device
@@ -2262,11 +2251,6 @@ class HACA3:
 
             logits, betas = self.calculate_beta(
                 source_images
-            )
-            beta_consistency_loss = self.calculate_beta_consistency_loss(
-                logits=logits,
-                available_contrast_id=available_contrast_id,
-                masks=masks,
             )
 
             # ------------------------------------------------
@@ -2415,7 +2399,11 @@ class HACA3:
             #         target_theta.shape[0]
             #     )
             # ]
-            target_queries = target_theta[i:i + 1]
+            # target_queries = target_theta[i:i + 1]
+            target_queries = [
+                target_theta[i:i + 1]
+                for i in range(target_theta.shape[0])
+            ]
     
         # ======================================================
         # STACK SOURCE β LOGITS / KEYS
@@ -2491,39 +2479,34 @@ class HACA3:
             with torch.inference_mode():
     
                 with torch.cuda.amp.autocast():
-
-                    # Without attention, use the first source contrast's beta.
-                    # For multi-source harmonization, explicitly choose a source upstream.
-                    beta_fusion = self.channel_aggregation(
-                        reparameterize_logit(logits[0])
-                    )
     
                     # # --------------------------------------------
                     # # Attention fusion
                     # # --------------------------------------------
     
-                    # (
-                    #     logit_fusion,
-                    #     attention,
-                    # ) = self.attention_module(
-                    #     q=query,
-                    #     k=keys_stack,
-                    #     v=logits_stack,
-                    #     mask=masks,
-                    #     modality_dropout=modality_dropout,
-                    # )
+                    (
+                        logit_fusion,
+                        attention,
+                    ) = self.attention_module(
+                        q=query,
+                        k=keys_stack,
+                        v=logits_stack,
+                        mask=masks,
+                        modality_dropout=modality_dropout,
+                        temperature=10.0,
+                    )
     
                     # --------------------------------------------
                     # Convert β logits to continuous anatomy map
                     # --------------------------------------------
     
-                    # beta_fusion = (
-                    #     self.channel_aggregation(
-                    #         reparameterize_logit(
-                    #             logit_fusion
-                    #         )
-                    #     )
-                    # )
+                    beta_fusion = (
+                        self.channel_aggregation(
+                            reparameterize_logit(
+                                logit_fusion
+                            )
+                        )
+                    )
     
                     # --------------------------------------------
                     # Decoder expects:
@@ -2702,41 +2685,41 @@ class HACA3:
                 # [B, N, D, H, W]
                 # ----------------------------------------------
             
-                # attention_np = (
-                #     attention
-                #     .detach()
-                #     .float()
-                #     .cpu()
-                #     .numpy()[0]
-                # )
+                attention_np = (
+                    attention
+                    .detach()
+                    .float()
+                    .cpu()
+                    .numpy()[0]
+                )
             
-                # for source_idx in range(
-                #     attention_np.shape[0]
-                # ):
+                for source_idx in range(
+                    attention_np.shape[0]
+                ):
             
-                #     attention_vol = (
-                #         attention_np[source_idx]
-                #     )
+                    attention_vol = (
+                        attention_np[source_idx]
+                    )
             
-                #     attention_obj = nib.Nifti1Image(
-                #         attention_vol,
-                #         affine,
-                #         header=header.copy(),
-                #     )
+                    attention_obj = nib.Nifti1Image(
+                        attention_vol,
+                        affine,
+                        header=header.copy(),
+                    )
             
-                #     attention_path = (
-                #         intermediate_out_dir
-                #         / (
-                #             f"target_{target_index:02d}_"
-                #             f"attention_source_{source_idx}.nii.gz"
-                #         )
-                #     )
+                    attention_path = (
+                        intermediate_out_dir
+                        / (
+                            f"target_{target_index:02d}_"
+                            f"attention_source_{source_idx}.nii.gz"
+                        )
+                    )
             
-                #     nib.save(
-                #         attention_obj,
-                #         str(attention_path),
-                #     )
+                    nib.save(
+                        attention_obj,
+                        str(attention_path),
+                    )
             
-                #     print(
-                #         f"Saved attention: {attention_path}"
-                #     )
+                    print(
+                        f"Saved attention: {attention_path}"
+                    )
