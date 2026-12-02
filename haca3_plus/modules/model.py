@@ -650,6 +650,15 @@ class HACA3:
                 logit_fusion
             )
         )
+
+        valid_foreground = (
+            attention.sum(dim=1, keepdim=True) > 0
+        )
+        
+        beta_fusion = (
+            beta_fusion
+            * valid_foreground.to(beta_fusion.dtype)
+        )
     
         # [B,1,D,H,W]
     
@@ -1620,6 +1629,15 @@ class HACA3:
             contrast_id_to_drop=contrast_id_to_drop,
         )
 
+        valid_foreground = (
+            attention.sum(dim=1, keepdim=True) > 0
+        )
+        
+        beta_fusion = (
+            beta_fusion
+            * valid_foreground.to(beta_fusion.dtype)
+        )
+
         # ==================================================
         # LOSS
         # ==================================================
@@ -1689,18 +1707,11 @@ class HACA3:
                 output_dir,
                 f"{prefix}_attention.nii.gz",
             )
-            
-            attention_np = (
-                attention[0]
-                .detach()
-                .float()
-                .cpu()
-                .permute(1, 2, 3, 0)
-                .numpy()
-            )
-            
-            nib.save(
-                nib.Nifti1Image(attention_np, np.eye(4)),
+            save_image_3d(
+                [
+                    attention[:, i:i + 1]
+                    for i in range(attention.shape[1])
+                ],
                 attention_file,
             )
 
@@ -2450,8 +2461,13 @@ class HACA3:
             device=device,
         )
     
-        # No spatial mask during inference for now.
-        masks = None
+        masks = torch.stack(
+            [
+                (image > 0).squeeze(1)
+                for image in source_images
+            ],
+            dim=1,
+        ).to(device)
     
         # ======================================================
         # RECONSTRUCT EACH TARGET
@@ -2498,7 +2514,7 @@ class HACA3:
                     # Convert β logits to continuous anatomy map
                     # --------------------------------------------
     
-                    beta_fusion = (
+                     = (
                         self.channel_aggregation(
                             reparameterize_logit(
                                 logit_fusion
@@ -2513,7 +2529,7 @@ class HACA3:
                     # --------------------------------------------
     
                     _, _, D, H, W = (
-                        beta_fusion.shape
+                        .shape
                     )
     
                     if target_images is not None:
@@ -2552,7 +2568,7 @@ class HACA3:
     
                     decoder_input = torch.cat(
                         [
-                            beta_fusion,
+                            ,
                             theta_map,
                         ],
                         dim=1,
