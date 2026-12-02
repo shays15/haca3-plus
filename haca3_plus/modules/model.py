@@ -1103,7 +1103,7 @@ class HACA3:
         lambda_rec = 10.0
         lambda_per = 0.1
         lambda_beta = 0.5
-        lambda_consistency = 1.0
+        lambda_consistency = 30.0
         lambda_cycle = 0.00
         
         weighted_rec = lambda_rec * rec_loss
@@ -1820,6 +1820,31 @@ class HACA3:
                 available_contrast_id,
                 masks,
             )
+            if diagnostics:
+                metrics = [
+                    "JS",
+                    "confidence",
+                    "entropy",
+                    "argmax_agreement",
+                    "expected_agreement",
+                    "sampling_disagreement",
+                    "distribution_disagreement",
+                ]
+            
+                global_step = (epoch - 1) * len(train_loader) + batch_id
+            
+                for metric in metrics:
+            
+                    mean_value = np.mean([
+                        result[metric]
+                        for result in diagnostics
+                    ])
+            
+                    self.writer.add_scalar(
+                        f"BetaDiagnostics/{metric}",
+                        mean_value,
+                        global_step,
+                    )
         
             print("\n===== BETA DIAGNOSTICS =====")
             for result in diagnostics:
