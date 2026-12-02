@@ -713,6 +713,114 @@ class HACA3:
             logit_fusion,
             beta_fusion
         )
+    def calculate_beta_entropy_loss(
+        self,
+        logits,
+        masks,
+        available,
+        eps=1e-8,
+    ):
+        """
+        Encourage confident and diverse categorical beta assignments.
+    
+        Parameters
+        ----------
+        logits : list of tensors
+            One tensor per source contrast.
+            Each tensor: [B, K, D, H, W]
+    
+        masks : tensor
+            Foreground masks: [B, N, D, H, W]
+    
+        available : tensor
+            Contrast availability: [B, N]
+    
+        Returns
+        -------
+        voxel_entropy : tensor
+            Minimize to encourage confident voxel assignments.
+    
+        negative_marginal_entropy : tensor
+            Minimize to encourage categorical diversity.
+        """
+    
+        voxel_entropy_losses = []
+        marginal_entropy_losses = []
+    
+        B, N = available.shape
+    
+        for b in range(B):
+    
+            for c in range(N):
+    
+                # Skip unavailable contrasts
+                if not available[b, c].item():
+                    continue
+    
+                # Foreground voxels only
+                valid = masks[b, c].bool()
+    
+                if not valid.any():
+                    continue
+    
+                # [K, D, H, W] -> [K, V]
+                valid_logits = logits[c][b][:, valid].float()
+    
+                # Categorical probabilities
+                probabilities = torch.softmax(
+                    valid_logits,
+                    dim=0,
+                )
+    
+                log_probabilities = torch.log_softmax(
+                    valid_logits,
+                    dim=0,
+                )
+    
+                # ---------------------------------------------
+                # 1. Voxel entropy minimization
+                # ---------------------------------------------
+    
+                voxel_entropy = -torch.sum(
+                    probabilities * log_probabilities,
+                    dim=0,
+                ).mean()
+    
+                # ---------------------------------------------
+                # 2. Marginal entropy maximization
+                # ---------------------------------------------
+    
+                marginal = probabilities.mean(dim=1)
+    
+                negative_marginal_entropy = torch.sum(
+                    marginal * torch.log(
+                        marginal.clamp_min(eps)
+                    )
+                )
+    
+                voxel_entropy_losses.append(
+                    voxel_entropy
+                )
+    
+                marginal_entropy_losses.append(
+                    negative_marginal_entropy
+                )
+    
+        if len(voxel_entropy_losses) == 0:
+    
+            zero = logits[0].sum() * 0.0
+    
+            return zero, zero
+    
+        voxel_entropy = torch.stack(
+            voxel_entropy_losses
+        ).mean()
+    
+        negative_marginal_entropy = torch.stack(
+            marginal_entropy_losses
+        ).mean()
+    
+        return voxel_entropy, negative_marginal_entropy
     def calculate_beta_consistency_loss(
         self,
         logits,
@@ -1051,6 +1159,8 @@ class HACA3:
         cycle_loss=None,
         is_train=True,
         beta_logits=None,
+        beta_voxel_entropy_loss=None,
+        beta_marginal_entropy_loss=None,
     ):
         """
         Calculate the main HACA3+ losses for full-volume 3D
@@ -1105,6 +1215,9 @@ class HACA3:
         lambda_beta = 0.5
         lambda_consistency = 30.0
         lambda_cycle = 0.00
+
+        lambda_voxel_entropy = 0.1
+        lambda_marginal_entropy = 1.0
         
         weighted_rec = lambda_rec * rec_loss
         weighted_per = lambda_per * perceptual_loss
@@ -1113,6 +1226,12 @@ class HACA3:
             beta_contrastive_loss = rec_image.new_zeros(())
         if beta_consistency_loss is None:
             beta_consistency_loss = rec_image.new_zeros(())
+        if beta_voxel_entropy_loss is None:
+            beta_voxel_entropy_loss = rec_image.new_zeros(())
+        
+        if beta_marginal_entropy_loss is None:
+            beta_marginal_entropy_loss = rec_image.new_zeros(())
+            
         if cycle_loss is None:
             cycle_loss = rec_image.new_zeros(())
         elif not torch.is_tensor(cycle_loss):
@@ -1121,6 +1240,14 @@ class HACA3:
         weighted_beta = lambda_beta * beta_contrastive_loss
         weighted_cycle = lambda_cycle * cycle_loss
         weighted_consistency = lambda_consistency * beta_consistency_loss
+
+        weighted_voxel_entropy = (
+            lambda_voxel_entropy * beta_voxel_entropy_loss
+        )
+        
+        weighted_marginal_entropy = (
+            lambda_marginal_entropy * beta_marginal_entropy_loss
+        )
         
         total_loss = (
             weighted_rec
@@ -1128,7 +1255,8 @@ class HACA3:
             + weighted_beta
             + weighted_cycle
             + weighted_consistency
-
+            + weighted_voxel_entropy
+            + weighted_marginal_entropy
         )
     
         # ======================================================
@@ -1147,6 +1275,8 @@ class HACA3:
                     "perceptual": weighted_per,
                     "contrastive": weighted_beta,
                     "consistency": weighted_consistency,
+                    "voxel_entropy": weighted_voxel_entropy,
+                    "marginal_entropy": weighted_marginal_entropy,
                 }
             
                 print("\n===== BETA LOGIT GRADIENTS =====")
@@ -1222,11 +1352,19 @@ class HACA3:
             "beta_contrastive_loss": beta_contrastive_loss.item(),
             "beta_consistency_loss": beta_consistency_loss.item(),
             "cycle_loss": cycle_loss.item(),
+            "beta_voxel_entropy_loss": beta_voxel_entropy_loss.item(),
+            "beta_marginal_entropy_loss": beta_marginal_entropy_loss.item(),
+            "beta_mutual_information": (
+                -beta_marginal_entropy_loss
+                -beta_voxel_entropy_loss
+            ).item(),
             "weighted_rec": weighted_rec.item(),
             "weighted_per": weighted_per.item(),
             "weighted_beta": weighted_beta.item(),
             "weighted_consistency": weighted_consistency.item(),
             "weighted_cycle": weighted_cycle.item(),
+            "weighted_voxel_entropy": weighted_voxel_entropy.item(),
+            "weighted_marginal_entropy": weighted_marginal_entropy.item(),
             "total_loss": total_loss.item(),
         }
     
@@ -1387,6 +1525,39 @@ class HACA3:
             #     cycle_loss['beta_cyc'],
             #     curr_iteration
             # )
+        # ======================================================
+        # BETA ENTROPY LOSSES
+        # ======================================================
+        
+        self.writer.add_scalar(
+            f"{train_or_valid}/BetaEntropy/voxel_entropy",
+            loss["beta_voxel_entropy_loss"],
+            curr_iteration,
+        )
+        
+        self.writer.add_scalar(
+            f"{train_or_valid}/BetaEntropy/marginal_entropy",
+            -loss["beta_marginal_entropy_loss"],
+            curr_iteration,
+        )
+        
+        self.writer.add_scalar(
+            f"{train_or_valid}/BetaEntropy/mutual_information",
+            loss["beta_mutual_information"],
+            curr_iteration,
+        )
+        
+        self.writer.add_scalar(
+            f"{train_or_valid}/weighted/voxel_entropy",
+            loss["weighted_voxel_entropy"],
+            curr_iteration,
+        )
+        
+        self.writer.add_scalar(
+            f"{train_or_valid}/weighted/marginal_entropy",
+            loss["weighted_marginal_entropy"],
+            curr_iteration,
+        )
 
     def save_model(self, epoch, file_name):
         # state = {'epoch': epoch,
@@ -1768,6 +1939,16 @@ class HACA3:
             available_contrast_id=available_contrast_id,
             masks=masks,
         )
+        
+        # Beta entropy losses
+        (
+            beta_voxel_entropy_loss,
+            beta_marginal_entropy_loss,
+        ) = self.calculate_beta_entropy_loss(
+            logits=logits,
+            masks=masks,
+            available=available_contrast_id,
+        )
 
         # ==================================================
         # SOURCE AND TARGET THETA
@@ -1850,6 +2031,8 @@ class HACA3:
             mask,
             beta_contrastive_loss=beta_contrastive_loss,
             beta_consistency_loss=beta_consistency_loss,
+            beta_voxel_entropy_loss=beta_voxel_entropy_loss,
+            beta_marginal_entropy_loss=beta_marginal_entropy_loss,
             is_train=is_train,
             beta_logits=(
                 logits
