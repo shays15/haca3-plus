@@ -632,8 +632,7 @@ class HACA3:
             k,
             v,
             mask,
-            modality_dropout=1 - available_contrast_id,
-            temperature=10.0
+            modality_dropout=1 - available_contrast_id
         )
     
         # logit_fusion:
@@ -2492,8 +2491,7 @@ class HACA3:
                         k=keys_stack,
                         v=logits_stack,
                         mask=masks,
-                        modality_dropout=modality_dropout,
-                        temperature=10.0,
+                        modality_dropout=modality_dropout
                     )
     
                     # --------------------------------------------
