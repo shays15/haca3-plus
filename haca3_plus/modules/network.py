@@ -461,84 +461,70 @@ class AttentionModule3d(nn.Module):
         v,
         mask=None,
         modality_dropout=None,
-        temperature=10.0
+        temperature=1.0,
     ):
-        """
-        q:
-            [B, dim]
-
-        k:
-            [B, N, dim]
-
-        v:
-            [B, N, v_ch, D, H, W]
-
-        mask:
-            optional [B, N, D, H, W]
-
-        modality_dropout:
-            optional [B, N]
-        """
-
         B, N, C, D, H, W = v.shape
-
+    
+        # Project query and keys.
         q = self.q_fc(q)
-        # [B, 16]
-
         k = self.k_fc(k)
-        # [B, N, 16]
-
+    
+        # Calculate attention scores in FP32.
         scores = torch.einsum(
             "bd,bnd->bn",
-            q,
-            k
+            q.float(),
+            k.float(),
         )
-
+    
         scores = scores * self.scale
-
+    
+        # Mask unavailable modalities.
         if modality_dropout is not None:
+    
+            dropped = modality_dropout.bool()
+    
+            if dropped.all(dim=1).any():
+                raise ValueError(
+                    "All source contrasts were dropped."
+                )
+    
             scores = scores.masked_fill(
-                modality_dropout.bool(),
-                torch.finfo(scores.dtype).min
+                dropped,
+                float("-inf"),
             )
-
-        attention = (
-            scores / temperature
-        ).softmax(dim=1)
-
-        # Convert global attention to volumetric map
-        attention = attention[
-            :,
-            :,
-            None,
-            None,
-            None
-        ].expand(
-            -1,
-            -1,
-            D,
-            H,
-            W
+    
+        # Normalize across source contrasts.
+        attention = torch.softmax(
+            scores.float() / temperature,
+            dim=1,
         )
-
-        # Optional foreground/background weighting
+    
+        # Expand to volumetric attention.
+        attention = attention[:, :, None, None, None]
+    
         if mask is not None:
-
-            attention = attention * mask
-
-            attention = attention / (
-                attention.sum(
-                    dim=1,
-                    keepdim=True
-                ) + 1e-8
+    
+            attention = attention * mask.float()
+    
+            denominator = attention.sum(
+                dim=1,
+                keepdim=True,
             )
-
-        # Apply attention to beta logits
+    
+            attention = (
+                attention
+                / denominator.clamp_min(1e-8)
+            )
+    
+        else:
+    
+            attention = attention.expand(
+                -1, -1, D, H, W
+            )
+    
+        # Fuse beta logits.
         fused_v = (
-            v * attention[:, :, None]
+            v * attention[:, :, None].to(v.dtype)
         ).sum(dim=1)
-
-        # fused_v:
-        # [B, v_ch, D, H, W]
-
-        return fused_v, attention  
+    
+        return fused_v, attention 
