@@ -1050,6 +1050,7 @@ class HACA3:
         beta_consistency_loss=None,
         cycle_loss=None,
         is_train=True,
+        beta_logits=None,
     ):
         """
         Calculate the main HACA3+ losses for full-volume 3D
@@ -1129,46 +1130,6 @@ class HACA3:
             + weighted_consistency
 
         )
-
-        params = [
-            p for p in self.beta_encoder.parameters()
-            if p.requires_grad
-        ]
-        
-        loss_terms = {
-            "reconstruction": weighted_rec,
-            "perceptual": weighted_per,
-            "contrastive": weighted_beta,
-            "consistency": weighted_consistency,
-        }
-        
-        print("\n===== BETA GRADIENTS =====")
-        
-        for name, term in loss_terms.items():
-        
-            if not term.requires_grad:
-                continue
-        
-            grads = torch.autograd.grad(
-                term,
-                params,
-                retain_graph=True,
-                allow_unused=True,
-            )
-        
-            norm_sq = sum(
-                g.detach().float().square().sum().item()
-                for g in grads
-                if g is not None
-            )
-        
-            grad_norm = norm_sq ** 0.5
-        
-            print(
-                f"{name:20s}: "
-                f"loss={term.item():.6f}, "
-                f"grad={grad_norm:.6f}"
-            )
     
         # ======================================================
         # 6. OPTIMIZATION
@@ -1178,6 +1139,44 @@ class HACA3:
             self.optimizer.zero_grad(
                 set_to_none=True
             )
+
+            if beta_logits is not None:
+            
+                loss_terms = {
+                    "reconstruction": weighted_rec,
+                    "perceptual": weighted_per,
+                    "contrastive": weighted_beta,
+                    "consistency": weighted_consistency,
+                }
+            
+                print("\n===== BETA LOGIT GRADIENTS =====")
+            
+                for name, term in loss_terms.items():
+            
+                    if not term.requires_grad:
+                        continue
+            
+                    grads = torch.autograd.grad(
+                        term,
+                        beta_logits,
+                        retain_graph=True,
+                        allow_unused=True,
+                    )
+            
+                    norm_sq = 0.0
+            
+                    for g in grads:
+            
+                        if g is not None:
+                            norm_sq += g.detach().norm().item() ** 2
+            
+                    print(
+                        f"{name:20s}: "
+                        f"loss={term.item():.6f}, "
+                        f"grad={norm_sq ** 0.5:.6f}"
+                    )
+            
+                    del grads
 
             total_loss.backward()
             grad_norm = sum(
@@ -1803,6 +1802,11 @@ class HACA3:
             beta_contrastive_loss=beta_contrastive_loss,
             beta_consistency_loss=beta_consistency_loss,
             is_train=is_train,
+            beta_logits=(
+                logits
+                if is_train and epoch == 1 and batch_id == 0
+                else None
+            ),
         )
 
         # ======================================================
