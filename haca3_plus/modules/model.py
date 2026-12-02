@@ -2992,7 +2992,7 @@ class HACA3:
                         )
                     
                     experiment_file = os.path.join(
-                        output_dir,
+                        intermediate_out_dir,
                         f"beta_experiments_target{target_index}.nii.gz"
                     )
                     
