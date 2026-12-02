@@ -1129,6 +1129,46 @@ class HACA3:
             + weighted_consistency
 
         )
+
+        params = [
+            p for p in self.beta_encoder.parameters()
+            if p.requires_grad
+        ]
+        
+        loss_terms = {
+            "reconstruction": weighted_rec,
+            "perceptual": weighted_per,
+            "contrastive": weighted_beta,
+            "consistency": weighted_consistency,
+        }
+        
+        print("\n===== BETA GRADIENTS =====")
+        
+        for name, term in loss_terms.items():
+        
+            if not term.requires_grad:
+                continue
+        
+            grads = torch.autograd.grad(
+                term,
+                params,
+                retain_graph=True,
+                allow_unused=True,
+            )
+        
+            norm_sq = sum(
+                g.detach().float().square().sum().item()
+                for g in grads
+                if g is not None
+            )
+        
+            grad_norm = norm_sq ** 0.5
+        
+            print(
+                f"{name:20s}: "
+                f"loss={term.item():.6f}, "
+                f"grad={grad_norm:.6f}"
+            )
     
         # ======================================================
         # 6. OPTIMIZATION
@@ -1791,6 +1831,49 @@ class HACA3:
                 f"epoch{str(epoch).zfill(3)}_"
                 f"batch{str(batch_id).zfill(4)}"
             )
+
+            with torch.no_grad():
+                deterministic_betas = [
+                    logit.argmax(
+                        dim=1,
+                        keepdim=True,
+                    ).float() / self.beta_dim
+            
+                    for logit in logits
+                ]
+            
+                deterministic_file = os.path.join(
+                    output_dir,
+                    f"{prefix}_deterministic_betas.nii.gz",
+                )
+            
+                save_image_3d(
+                    deterministic_betas,
+                    deterministic_file,
+                )
+            with torch.no_grad():
+                for i, logit in enumerate(logits):
+            
+                    probability = torch.softmax(
+                        logit[0].float(),
+                        dim=0,
+                    )
+            
+                    # [K,D,H,W] -> [D,H,W,K]
+                    probability_np = (
+                        probability
+                        .permute(1, 2, 3, 0)
+                        .cpu()
+                        .numpy()
+                    )
+            
+                    np.save(
+                        os.path.join(
+                            output_dir,
+                            f"{prefix}_probabilities_{i}.npy",
+                        ),
+                        probability_np,
+                    )
         
             # ----------------------------------------------
             # 1. Existing combined training visualization
