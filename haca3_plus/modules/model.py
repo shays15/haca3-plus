@@ -1415,6 +1415,55 @@ class HACA3:
         torch.save(obj=state, f=file_name)
 
     @torch.no_grad()
+    def diagnose_beta_utilization(
+        self,
+        logits,
+        available_contrast_id,
+        masks,
+    ):
+        results = []
+    
+        for b in range(logits[0].shape[0]):
+    
+            available = torch.where(
+                available_contrast_id[b] > 0
+            )[0].tolist()
+    
+            for c in available:
+    
+                valid = masks[b, c].bool()
+    
+                if not valid.any():
+                    continue
+    
+                labels = logits[c][b].argmax(dim=0)
+                labels = labels[valid]
+    
+                counts = torch.bincount(
+                    labels,
+                    minlength=self.beta_dim,
+                ).float()
+    
+                fractions = counts / counts.sum()
+    
+                spatial_entropy = -(
+                    fractions
+                    * fractions.clamp_min(1e-8).log()
+                ).sum()
+    
+                effective_classes = spatial_entropy.exp()
+    
+                results.append({
+                    "subject": b,
+                    "contrast": c,
+                    "class_fractions": fractions.cpu().tolist(),
+                    "spatial_entropy": spatial_entropy.item(),
+                    "effective_classes": effective_classes.item(),
+                    "dominant_class_fraction": fractions.max().item(),
+                })
+    
+        return results
+    @torch.no_grad()
     def diagnose_beta(
         self,
         logits,
@@ -1851,6 +1900,43 @@ class HACA3:
                     self.writer.add_scalar(
                         f"{train_or_valid}/BetaDiagnostics/{metric}",
                         mean_value,
+                        global_step,
+                    )
+            utilization = self.diagnose_beta_utilization(
+                logits,
+                available_contrast_id,
+                masks,
+            )
+            
+            if utilization:
+            
+                for metric in [
+                    "spatial_entropy",
+                    "effective_classes",
+                    "dominant_class_fraction",
+                ]:
+            
+                    mean_value = np.mean([
+                        result[metric]
+                        for result in utilization
+                    ])
+            
+                    self.writer.add_scalar(
+                        f"{train_or_valid}/BetaUtilization/{metric}",
+                        mean_value,
+                        global_step,
+                    )
+            
+                for k in range(self.beta_dim):
+            
+                    mean_fraction = np.mean([
+                        result["class_fractions"][k]
+                        for result in utilization
+                    ])
+            
+                    self.writer.add_scalar(
+                        f"{train_or_valid}/BetaUtilization/class_{k}",
+                        mean_fraction,
                         global_step,
                     )
         
