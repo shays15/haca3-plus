@@ -2490,64 +2490,62 @@ class HACA3:
                 f"Harmonizing target {target_index + 1}/"
                 f"{len(target_queries)}"
             )
-    
+
             with torch.inference_mode():
-    
+            
                 with torch.cuda.amp.autocast():
-    
-                    # # --------------------------------------------
-                    # # Attention fusion
-                    # # --------------------------------------------
-    
-                    (
-                        logit_fusion,
-                        attention,
-                    ) = self.attention_module(
+            
+                    # --------------------------------------------
+                    # Attention fusion
+                    # --------------------------------------------
+            
+                    logit_fusion, attention = self.attention_module(
                         q=query,
                         k=keys_stack,
                         v=logits_stack,
                         mask=masks,
-                        modality_dropout=modality_dropout
+                        modality_dropout=modality_dropout,
+                        temperature=1.0,
                     )
-    
+            
                     # --------------------------------------------
                     # Convert β logits to continuous anatomy map
                     # --------------------------------------------
+            
+                    beta_fusion = self.channel_aggregation(
+                        reparameterize_logit(logit_fusion)
+                    )
+            
+                    # Zero out beta where no valid source contributes
+                    valid_foreground = (
+                        attention.sum(dim=1, keepdim=True) > 0
+                    )
+            
                     beta_fusion = (
-                        self.channel_aggregation(
-                            reparameterize_logit(
-                                logit_fusion
-                            )
-                        )
+                        beta_fusion
+                        * valid_foreground.to(beta_fusion.dtype)
                     )
-    
+            
                     # --------------------------------------------
-                    # Decoder expects:
-                    #
-                    # β + target θ
+                    # Decoder expects β + target θ
                     # --------------------------------------------
-    
-                    _, _, D, H, W = (
-                        .shape
-                    )
-    
+            
+                    _, _, D, H, W = beta_fusion.shape
+            
                     if target_images is not None:
-                
+            
                         target_theta_current = (
-                            target_theta_values[
-                                target_index
-                            ]
+                            target_theta_values[target_index]
                         )
-                    
+            
                     else:
-                    
+            
                         target_theta_current = (
                             target_theta[
-                                target_index:
-                                target_index + 1
+                                target_index:target_index + 1
                             ]
                         )
-    
+                        
                     theta_map = (
                         target_theta_current[
                             :,
