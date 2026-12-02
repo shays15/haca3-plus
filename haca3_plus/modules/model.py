@@ -2947,6 +2947,26 @@ class HACA3:
                     with torch.inference_mode():
                     
                         for name, beta_current in beta_experiments.items():
+
+                                beta = beta_current.detach().float()
+                            
+                                print(f"\n{name}")
+                                print(f"Min:  {beta.min().item():.6f}")
+                                print(f"Max:  {beta.max().item():.6f}")
+                                print(f"Mean: {beta.mean().item():.6f}")
+                                print(f"Std:  {beta.std().item():.6f}")
+                            
+                            print(
+                                "\nArgmax vs constant MAE:",
+                                (beta_argmax - beta_constant)
+                                .abs().mean().item()
+                            )
+                            
+                            print(
+                                "Expected vs constant MAE:",
+                                (beta_expected - beta_constant)
+                                .abs().mean().item()
+                            )
                     
                             decoder_input = torch.cat(
                                 [beta_current, theta_map],
