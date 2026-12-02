@@ -2565,7 +2565,7 @@ class HACA3:
     
                     decoder_input = torch.cat(
                         [
-                            ,
+                            beta_fusion,
                             theta_map,
                         ],
                         dim=1,
