@@ -2838,6 +2838,47 @@ class HACA3:
                         modality_dropout=modality_dropout,
                         temperature=1.0,
                     )
+
+                    # [B, K, D, H, W]
+                    p = torch.softmax(logit_fusion.float(), dim=1)
+                    
+                    K = p.shape[1]
+                    
+                    class_values = (
+                        torch.arange(K, device=p.device, dtype=p.dtype)
+                        .view(1, K, 1, 1, 1) / K
+                    )
+                    
+                    # A: Original stochastic representation
+                    beta_gumbel = self.channel_aggregation(
+                        reparameterize_logit(logit_fusion)
+                    )
+                    
+                    # B: Deterministic categorical representation
+                    beta_argmax = (
+                        logit_fusion.argmax(dim=1, keepdim=True)
+                        .float() / K
+                    )
+                    
+                    # C: Expected continuous representation
+                    beta_expected = (
+                        p * class_values
+                    ).sum(dim=1, keepdim=True)
+                    
+                    # D: Constant representation
+                    beta_constant = torch.full_like(
+                        beta_argmax, 0.2
+                    )
+                    
+                    # Preserve the same foreground support
+                    # if masks are available
+                    if masks is not None:
+                        valid = attention.sum(dim=1, keepdim=True) > 0
+                    
+                        beta_gumbel = beta_gumbel * valid
+                        beta_argmax = beta_argmax * valid
+                        beta_expected = beta_expected * valid
+                        beta_constant = beta_constant * valid
             
                     # --------------------------------------------
                     # Convert β logits to continuous anatomy map
@@ -2893,7 +2934,52 @@ class HACA3:
                             W,
                         )
                     )
-    
+
+                    beta_experiments = {
+                        "gumbel": beta_gumbel,
+                        "argmax": beta_argmax,
+                        "expected": beta_expected,
+                        "constant": beta_constant,
+                    }
+                    
+                    reconstructions = {}
+                    
+                    with torch.inference_mode():
+                    
+                        for name, beta_current in beta_experiments.items():
+                    
+                            decoder_input = torch.cat(
+                                [beta_current, theta_map],
+                                dim=1,
+                            )
+                    
+                            rec = self.decoder(decoder_input)
+                    
+                            reconstructions[name] = rec.cpu()
+                    
+                            del decoder_input, rec
+                            
+                    experiment_images = []
+
+                    for name in beta_experiments:
+                    
+                        experiment_images.append(
+                            beta_experiments[name].detach().cpu()
+                        )
+                    
+                        experiment_images.append(
+                            reconstructions[name]
+                        )
+                    
+                    experiment_file = os.path.join(
+                        output_dir,
+                        f"beta_experiments_target{target_index}.nii.gz"
+                    )
+                    
+                    save_image_3d(
+                        experiment_images,
+                        experiment_file,
+                    )
                     decoder_input = torch.cat(
                         [
                             beta_fusion,
