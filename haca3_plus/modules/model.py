@@ -1375,6 +1375,120 @@ class HACA3:
                 }
         torch.save(obj=state, f=file_name)
 
+    @torch.no_grad()
+    def diagnose_beta(
+        self,
+        logits,
+        available_contrast_id,
+        masks,
+    ):
+        from itertools import combinations
+    
+        probs = [
+            torch.softmax(x.float(), dim=1)
+            for x in logits
+        ]
+    
+        results = []
+    
+        for b in range(logits[0].shape[0]):
+    
+            available = torch.where(
+                available_contrast_id[b] > 0
+            )[0].tolist()
+    
+            for a, c in combinations(available, 2):
+    
+                valid = (
+                    masks[b, a].bool()
+                    & masks[b, c].bool()
+                )
+    
+                if not valid.any():
+                    continue
+    
+                # [N_voxels, beta_dim]
+                p = probs[a][b, :, valid].T
+                q = probs[c][b, :, valid].T
+    
+                m = 0.5 * (p + q)
+    
+                eps = 1e-8
+    
+                js = 0.5 * (
+                    (
+                        p * (
+                            p.clamp_min(eps).log()
+                            - m.clamp_min(eps).log()
+                        )
+                    ).sum(dim=1)
+                    +
+                    (
+                        q * (
+                            q.clamp_min(eps).log()
+                            - m.clamp_min(eps).log()
+                        )
+                    ).sum(dim=1)
+                ).mean()
+    
+                # Deterministic categorical agreement
+                argmax_agreement = (
+                    p.argmax(dim=1)
+                    == q.argmax(dim=1)
+                ).float().mean()
+    
+                # Expected independent Gumbel agreement
+                expected_agreement = (
+                    p * q
+                ).sum(dim=1).mean()
+    
+                # Disagreement decomposition
+                sampling_disagreement = (
+                    1 - 0.5 * (
+                        p.square().sum(dim=1)
+                        + q.square().sum(dim=1)
+                    )
+                ).mean()
+    
+                distribution_disagreement = (
+                    0.5 * (p - q).square().sum(dim=1)
+                ).mean()
+    
+                # Confidence
+                confidence = 0.5 * (
+                    p.max(dim=1).values.mean()
+                    + q.max(dim=1).values.mean()
+                )
+    
+                # Categorical entropy
+                entropy = -0.5 * (
+                    (
+                        p * p.clamp_min(eps).log()
+                    ).sum(dim=1).mean()
+                    +
+                    (
+                        q * q.clamp_min(eps).log()
+                    ).sum(dim=1).mean()
+                )
+    
+                results.append({
+                    "subject": b,
+                    "contrast_a": a,
+                    "contrast_b": c,
+                    "JS": js.item(),
+                    "confidence": confidence.item(),
+                    "entropy": entropy.item(),
+                    "argmax_agreement":
+                        argmax_agreement.item(),
+                    "expected_agreement":
+                        expected_agreement.item(),
+                    "sampling_disagreement":
+                        sampling_disagreement.item(),
+                    "distribution_disagreement":
+                        distribution_disagreement.item(),
+                })
+    
+        return results
     def image_to_image_translation(
         self,
         batch_id,
@@ -1656,6 +1770,16 @@ class HACA3:
         # ======================================================
         
         if batch_id % 20 == 0:
+
+            diagnostics = self.diagnose_beta(
+                logits,
+                available_contrast_id,
+                masks,
+            )
+        
+            print("\n===== BETA DIAGNOSTICS =====")
+            for result in diagnostics:
+                print(result)
         
             output_dir = os.path.join(
                 self.out_dir,
