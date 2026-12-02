@@ -1813,13 +1813,13 @@ class HACA3:
         # SAVE TRAINING EXAMPLES
         # ======================================================
         
-        if batch_id % 20 == 0:
-
+        if batch_id % 20 == 0:        
             diagnostics = self.diagnose_beta(
                 logits,
                 available_contrast_id,
                 masks,
             )
+        
             if diagnostics:
                 metrics = [
                     "JS",
@@ -1830,23 +1830,32 @@ class HACA3:
                     "sampling_disagreement",
                     "distribution_disagreement",
                 ]
-            
-                global_step = (epoch - 1) * len(train_loader) + batch_id
-            
+        
+                loader = (
+                    self.train_loader
+                    if is_train
+                    else self.valid_loader
+                )
+        
+                global_step = (
+                    (epoch - 1) * len(loader) + batch_id
+                )
+        
                 for metric in metrics:
-            
+        
                     mean_value = np.mean([
                         result[metric]
                         for result in diagnostics
                     ])
-            
+        
                     self.writer.add_scalar(
-                        f"BetaDiagnostics/{metric}",
+                        f"{train_or_valid}/BetaDiagnostics/{metric}",
                         mean_value,
                         global_step,
                     )
         
             print("\n===== BETA DIAGNOSTICS =====")
+        
             for result in diagnostics:
                 print(result)
         
