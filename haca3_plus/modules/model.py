@@ -2514,7 +2514,7 @@ class HACA3:
                     # Convert β logits to continuous anatomy map
                     # --------------------------------------------
     
-                     = (
+                   beta_fusion = (
                         self.channel_aggregation(
                             reparameterize_logit(
                                 logit_fusion
