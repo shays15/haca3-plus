@@ -693,7 +693,6 @@ def main(args=None):
         source_images=source_images,
         target_images=target_images,
         target_theta=target_theta,
-        target_eta=target_eta,
         out_paths=args.out_path,
         affine=image_affine,
         header=image_header,
