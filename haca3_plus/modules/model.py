@@ -1216,7 +1216,7 @@ class HACA3:
         lambda_consistency = 30.0
         lambda_cycle = 0.00
 
-        lambda_voxel_entropy = 0.1
+        lambda_voxel_entropy = 1.0
         lambda_marginal_entropy = 1.0
         
         weighted_rec = lambda_rec * rec_loss
