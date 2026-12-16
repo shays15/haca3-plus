@@ -1211,13 +1211,13 @@ class HACA3:
         # 3. TOTAL LOSS
         # ======================================================
         lambda_rec = 10.0
-        lambda_per = 0.1
-        lambda_beta = 0.5
-        lambda_consistency = 30.0
+        lambda_per = 1.0
+        lambda_beta = 0.0
+        lambda_consistency = 0.0
         lambda_cycle = 0.00
 
-        lambda_voxel_entropy = 1.0
-        lambda_marginal_entropy = 1.0
+        lambda_voxel_entropy = 0.0
+        lambda_marginal_entropy = 0.0
         
         weighted_rec = lambda_rec * rec_loss
         weighted_per = lambda_per * perceptual_loss
