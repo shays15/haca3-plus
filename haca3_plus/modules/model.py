@@ -15,7 +15,7 @@ from torch.cuda.amp import autocast
 
 from .utils import *
 from .dataset import HACA3Dataset
-from .network import UNet3d, UNet, ThetaEncoder, EtaEncoder, Patchifier, AttentionModule, FusionNet
+from .network import UNet3d, UNet, ThetaEncoder, EtaEncoder, Patchifier, Patchifier3d, AttentionModule, FusionNet
 
 
 class HACA3:
@@ -169,6 +169,85 @@ class HACA3:
         loss_values = {key: value.detach().item()
                        for key, value in losses.items()}
         return loss_values, outputs
+
+    def initialize_volumetric_contrastive(self, lr=1e-4, patch_size=16,
+                                          stride=8, temperature=0.1):
+        """Initialize Experiment 1D after loading the 1C weights and losses."""
+        self.patchifier_3d = Patchifier3d(
+            in_ch=1, out_ch=128, patch_size=patch_size, stride=stride
+        ).to(self.device)
+        self.contrastive_loss = PatchNCELoss(temperature=temperature)
+        for module in (self.beta_encoder, self.decoder, self.patchifier_3d):
+            module.requires_grad_(True)
+            module.train()
+        for module in (self.theta_encoder, self.eta_encoder,
+                       self.attention_module, self.patchifier):
+            module.requires_grad_(False)
+            module.eval()
+        self.optimizer = Adam(
+            list(self.beta_encoder.parameters()) +
+            list(self.decoder.parameters()) +
+            list(self.patchifier_3d.parameters()), lr=lr
+        )
+        self.scheduler = None
+
+    def aggregate_beta_3d(self, logits):
+        """Straight-through categorical beta, aggregated as in the 2D model."""
+        if logits.ndim != 5 or logits.shape[1] != self.beta_dim:
+            raise ValueError('Expected beta logits [B, beta_dim, D, H, W]')
+        onehot = reparameterize_logit(logits)
+        values = torch.arange(self.beta_dim, device=logits.device,
+                              dtype=logits.dtype).view(1, -1, 1, 1, 1)
+        return (onehot * values).sum(dim=1, keepdim=True) / self.beta_dim
+
+    def calculate_features_for_contrastive_loss_3d(
+            self, logits_a, logits_b, image_a, image_b, num_patches=128):
+        """Sample paired local patches and disjoint spatial negatives.
+
+        All locations are eligible; no foreground or loss masking is used.
+        Inputs must be spatially aligned. Returns two directional feature tuples
+        compatible with the unchanged PatchNCELoss.
+        """
+        if logits_a.shape != logits_b.shape:
+            raise ValueError('Beta volumes must have matching shapes')
+        beta_a = self.aggregate_beta_3d(logits_a)
+        beta_b = self.aggregate_beta_3d(logits_b)
+        image_a = image_a.to(beta_a)
+        image_b = image_b.to(beta_b)
+        if image_a.shape != beta_a.shape or image_b.shape != beta_b.shape:
+            raise ValueError('MRI and aggregated beta shapes must match')
+
+        fa = self.patchifier_3d(beta_a).flatten(2)
+        fb = self.patchifier_3d(beta_b).flatten(2)
+        with torch.no_grad():
+            ia = self.patchifier_3d(image_a).flatten(2)
+            ib = self.patchifier_3d(image_b).flatten(2)
+
+        total = fa.shape[-1]
+        n = min(num_patches, total // 2)
+        if n < 1:
+            raise ValueError('At least two spatial patches are required')
+        # Disjoint index sets avoid exact positive locations in beta negatives
+        # without changing PatchNCELoss or introducing a spatial mask.
+        indices = torch.randperm(total, device=fa.device)
+        pos, neg = indices[:n], indices[n:2*n]
+        negatives = torch.cat([
+            fa[:, :, neg].detach(), fb[:, :, neg].detach(),
+            ia[:, :, pos], ib[:, :, pos]
+        ], dim=-1)
+        return (
+            (fa[:, :, pos], fb[:, :, pos].detach(), negatives),
+            (fb[:, :, pos], fa[:, :, pos].detach(), negatives)
+        )
+
+    def calculate_beta_contrastive_loss_3d(
+            self, logits_a, logits_b, image_a, image_b, num_patches=128):
+        """Symmetric patch-level InfoNCE over the full beta volumes."""
+        ab, ba = self.calculate_features_for_contrastive_loss_3d(
+            logits_a, logits_b, image_a, image_b, num_patches=num_patches
+        )
+        return 0.5 * (self.contrastive_loss(*ab) +
+                      self.contrastive_loss(*ba))
 
     def initialize_training(self, out_dir, lr):
         # define loss functions
