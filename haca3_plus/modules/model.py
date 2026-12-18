@@ -15,7 +15,7 @@ from torch.cuda.amp import autocast
 
 from .utils import *
 from .dataset import HACA3Dataset
-from .network import UNet, ThetaEncoder, EtaEncoder, Patchifier, AttentionModule, FusionNet
+from .network import UNet3d, UNet, ThetaEncoder, EtaEncoder, Patchifier, AttentionModule, FusionNet
 
 
 class HACA3:
@@ -36,7 +36,7 @@ class HACA3:
         self.l1_loss, self.kld_loss, self.contrastive_loss, self.perceptual_loss = None, None, None, None
 
         # define networks
-        self.beta_encoder = UNet(in_ch=1, out_ch=self.beta_dim, base_ch=8, final_act='none')
+        self.beta_encoder = UNet3d(in_ch=1, out_ch=self.beta_dim, base_ch=16, final_act='none')
         self.theta_encoder = ThetaEncoder(in_ch=1, out_ch=self.theta_dim)
         self.eta_encoder = EtaEncoder(in_ch=1, out_ch=self.eta_dim)
         self.attention_module = AttentionModule(self.theta_dim + self.eta_dim, v_ch=self.beta_dim)
