@@ -6,7 +6,196 @@ from scipy.ndimage import label
 import numpy as np
 from .utils import normalize_attention, normalize_and_smooth_attention
 
+class UNet3d(nn.Module):
+    def __init__(
+        self,
+        in_ch,
+        out_ch,
+        conditional_ch=0,
+        num_lvs=4,
+        base_ch=32,
+        final_act="noact"
+    ):
+        super().__init__()
 
+        self.final_act = final_act
+        self.conditional_ch = conditional_ch
+
+        self.in_conv = nn.Conv3d(
+            in_ch,
+            base_ch,
+            kernel_size=3,
+            stride=1,
+            padding=1
+        )
+
+        self.down_convs = nn.ModuleList()
+        self.down_samples = nn.ModuleList()
+
+        self.up_samples = nn.ModuleList()
+        self.up_convs = nn.ModuleList()
+
+        for lv in range(num_lvs):
+
+            ch = base_ch * (2 ** lv)
+
+            self.down_convs.append(
+                ConvBlock3d(
+                    ch + conditional_ch,
+                    ch * 2,
+                    ch * 2
+                )
+            )
+
+            self.down_samples.append(
+                nn.MaxPool3d(
+                    kernel_size=2,
+                    stride=2
+                )
+            )
+
+            self.up_samples.append(
+                Upsample3d(ch * 4)
+            )
+
+            self.up_convs.append(
+                ConvBlock3d(
+                    ch * 4,
+                    ch * 2,
+                    ch * 2
+                )
+            )
+
+        bottleneck_ch = base_ch * (2 ** num_lvs)
+
+        self.bottleneck_conv = ConvBlock3d(
+            bottleneck_ch,
+            bottleneck_ch * 2,
+            bottleneck_ch * 2
+        )
+
+        self.out_conv = nn.Sequential(
+            nn.Conv3d(
+                base_ch * 2,
+                base_ch,
+                kernel_size=3,
+                stride=1,
+                padding=1
+            ),
+            nn.LeakyReLU(0.1),
+
+            nn.Conv3d(
+                base_ch,
+                out_ch,
+                kernel_size=3,
+                stride=1,
+                padding=1
+            )
+        )
+
+    def forward(self, in_tensor, condition=None):
+
+        encoded_features = []
+
+        x = self.in_conv(in_tensor)
+
+        for down_conv, down_sample in zip(
+            self.down_convs,
+            self.down_samples
+        ):
+
+            if condition is not None:
+
+                # x:
+                # [B, C, D, H, W]
+
+                condition_expanded = condition.expand(
+                    -1,
+                    -1,
+                    x.shape[2],
+                    x.shape[3],
+                    x.shape[4]
+                )
+
+                x = torch.cat(
+                    [x, condition_expanded],
+                    dim=1
+                )
+
+            down_conv_out = down_conv(x)
+
+            x = down_sample(down_conv_out)
+
+            encoded_features.append(down_conv_out)
+
+        x = self.bottleneck_conv(x)
+
+        for encoded_feature, up_conv, up_sample in zip(
+            reversed(encoded_features),
+            reversed(self.up_convs),
+            reversed(self.up_samples)
+        ):
+
+            x = up_sample(
+                x,
+                encoded_feature
+            )
+
+            x = up_conv(x)
+
+        x = self.out_conv(x)
+
+        if self.final_act == "sigmoid":
+            x = torch.sigmoid(x)
+
+        elif self.final_act == "relu":
+            x = torch.relu(x)
+
+        elif self.final_act == "tanh":
+            x = torch.tanh(x)
+
+        return x
+
+class ConvBlock3d(nn.Module):
+    def __init__(self, in_ch, mid_ch, out_ch):
+        super().__init__()
+        self.conv = nn.Sequential(
+            nn.Conv3d(in_ch, mid_ch, kernel_size=3, stride=1, padding=1),
+            nn.InstanceNorm3d(mid_ch),
+            nn.LeakyReLU(0.1),
+
+            nn.Conv3d(mid_ch, out_ch, kernel_size=3, stride=1, padding=1),
+            nn.InstanceNorm3d(out_ch),
+            nn.LeakyReLU(0.1)
+        )
+
+    def forward(self, x):
+        return self.conv(x)
+
+
+class Upsample3d(nn.Module):
+    def __init__(self, in_ch):
+        super().__init__()
+
+        out_ch = in_ch // 2
+
+        self.conv = nn.Sequential(
+            nn.Conv3d(in_ch, out_ch, kernel_size=3, stride=1, padding=1),
+            nn.InstanceNorm3d(out_ch),
+            nn.LeakyReLU(0.1)
+        )
+
+    def forward(self, x, encoded_feature):
+        x = F.interpolate(
+            x,
+            size=encoded_feature.shape[2:],
+            mode="trilinear",
+            align_corners=False
+        )
+
+        x = self.conv(x)
+
+        return torch.cat([encoded_feature, x], dim=1)
 
 class FusionNet(nn.Module):
     def __init__(self, in_ch=3, out_ch=1):
