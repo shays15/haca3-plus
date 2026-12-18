@@ -19,7 +19,7 @@ from .network import UNet3d, UNet, ThetaEncoder, EtaEncoder, Patchifier, Attenti
 
 
 class HACA3:
-    def __init__(self, beta_dim, theta_dim, eta_dim, pretrained_haca3=None, pretrained_eta_encoder=None, gpu_id=0):
+    def __init__(self, beta_dim, theta_dim, eta_dim, pretrained_haca3=None, pretrained_eta_encoder=None, gpu_id=0, pretrained_haca3_2d=None):
         self.beta_dim = beta_dim
         self.theta_dim = theta_dim
         self.eta_dim = eta_dim
@@ -46,6 +46,13 @@ class HACA3:
         if pretrained_eta_encoder is not None:
             checkpoint_eta_encoder = torch.load(pretrained_eta_encoder, map_location=self.device)
             self.eta_encoder.load_state_dict(checkpoint_eta_encoder['eta_encoder'])
+        if pretrained_haca3_2d is not None:
+            if pretrained_haca3 is not None:
+                raise ValueError('Specify either pretrained_haca3_2d or pretrained_haca3, not both')
+            checkpoint_2d = torch.load(pretrained_haca3_2d, map_location='cpu')
+            for name in ('theta_encoder', 'eta_encoder', 'decoder',
+                         'attention_module', 'patchifier'):
+                getattr(self, name).load_state_dict(checkpoint_2d[name])
         if pretrained_haca3 is not None:
             self.checkpoint = torch.load(pretrained_haca3, map_location=self.device)
             self.beta_encoder.load_state_dict(self.checkpoint['beta_encoder'])
@@ -61,6 +68,107 @@ class HACA3:
         self.attention_module.to(self.device)
         self.patchifier.to(self.device)
         self.start_epoch = 0
+
+
+    def initialize_self_reconstruction(self, lr=5e-4, freeze_decoder=True,
+                                       use_perceptual=True):
+        """Initialize the isolated hybrid self-reconstruction experiment."""
+        self.beta_encoder.train()
+        self.beta_encoder.requires_grad_(True)
+        for module in (self.theta_encoder, self.eta_encoder,
+                       self.attention_module, self.patchifier):
+            module.requires_grad_(False)
+            module.eval()
+        self.decoder.requires_grad_(not freeze_decoder)
+        self.decoder.train(not freeze_decoder)
+
+        self.l1_loss = nn.L1Loss(reduction='none')
+        self.perceptual_loss = None
+        if use_perceptual:
+            vgg = models.vgg16(
+                weights=models.VGG16_Weights.IMAGENET1K_V1
+            ).features.to(self.device)
+            self.perceptual_loss = PerceptualLoss(vgg)
+
+        parameters = list(self.beta_encoder.parameters())
+        if not freeze_decoder:
+            parameters += list(self.decoder.parameters())
+        self.optimizer = Adam(parameters, lr=lr)
+        self.scheduler = None
+        self.start_epoch = 1
+
+    def extract_beta_slice(self, logits_3d, slice_axes, slice_indices):
+        """Extract the supervised plane from each volumetric logit tensor."""
+        slices = []
+        for i in range(logits_3d.shape[0]):
+            axis = int(slice_axes[i].item())
+            index = int(slice_indices[i].item())
+            slices.append(logits_3d[i].select(dim=axis + 1, index=index))
+        return torch.stack(slices, dim=0)
+
+    def forward_self_reconstruction(self, image_dict):
+        """Reconstruct one contrast without attention or modality dropout."""
+        image_3d = image_dict['image_3d'].to(self.device)
+        image_full_slice = image_dict['image_full_slice'].to(self.device)
+        target_image = image_dict['image'].to(self.device)
+        mask = image_dict['mask'].to(self.device).bool()
+
+        logits_3d = self.beta_encoder(image_3d)
+        logits_2d = self.extract_beta_slice(
+            logits_3d, image_dict['slice_axis'], image_dict['slice_index']
+        )
+        beta_onehot = reparameterize_logit(logits_2d)
+        beta = self.channel_aggregation(beta_onehot)
+
+        with torch.no_grad():
+            theta_mu, theta_logvar = self.theta_encoder(image_full_slice)
+        theta = theta_mu
+        theta_map = theta.expand(-1, -1, beta.shape[-2], beta.shape[-1])
+        combined_map = torch.cat([beta, theta_map], dim=1)
+        # Keep autograd enabled through the decoder even when frozen.
+        rec_image = self.decoder(combined_map)
+
+        return {
+            'rec_image': rec_image,
+            'target_image': target_image,
+            'mask': mask,
+            'logits_3d': logits_3d,
+            'logits_2d': logits_2d,
+            'beta_onehot': beta_onehot,
+            'beta': beta,
+            'theta': theta
+        }
+
+    def calculate_self_reconstruction_loss(self, outputs):
+        rec_image = outputs['rec_image']
+        target_image = outputs['target_image']
+        mask = outputs['mask']
+        if not mask.any():
+            raise ValueError('Empty foreground mask')
+        rec_loss = self.l1_loss(rec_image[mask], target_image[mask]).mean()
+        if self.perceptual_loss is not None:
+            per_loss = self.perceptual_loss(rec_image, target_image).mean()
+        else:
+            per_loss = rec_loss.new_zeros(())
+        total_loss = 10.0 * rec_loss + 0.5 * per_loss
+        return {
+            'rec_loss': rec_loss,
+            'per_loss': per_loss,
+            'total_loss': total_loss
+        }
+
+    def self_reconstruction_step(self, image_dicts):
+        """Perform one optimizer step for Experiment 1A."""
+        if len(image_dicts) != 1:
+            raise ValueError('Experiment 1A requires exactly one contrast')
+        self.optimizer.zero_grad(set_to_none=True)
+        outputs = self.forward_self_reconstruction(image_dicts[0])
+        losses = self.calculate_self_reconstruction_loss(outputs)
+        losses['total_loss'].backward()
+        self.optimizer.step()
+        loss_values = {key: value.detach().item()
+                       for key, value in losses.items()}
+        return loss_values, outputs
 
     def initialize_training(self, out_dir, lr):
         # define loss functions
