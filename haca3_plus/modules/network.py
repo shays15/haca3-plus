@@ -508,3 +508,18 @@ class AttentionModule(nn.Module):
 
         return v, attention
         
+
+
+class Patchifier3d(nn.Module):
+    """Project local volumetric patches into contrastive feature vectors."""
+
+    def __init__(self, in_ch=1, out_ch=128, patch_size=16, stride=8):
+        super().__init__()
+        self.conv = nn.Sequential(
+            nn.Conv3d(in_ch, 64, kernel_size=patch_size, stride=stride),
+            nn.LeakyReLU(0.1),
+            nn.Conv3d(64, out_ch, kernel_size=1)
+        )
+
+    def forward(self, x):
+        return self.conv(x)
